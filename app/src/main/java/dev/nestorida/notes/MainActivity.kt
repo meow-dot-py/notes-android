@@ -17,6 +17,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,7 +37,10 @@ import dev.nestorida.notes.vault.BiometricAuthHelper
 import dev.nestorida.notes.vault.TriggerMatch
 import dev.nestorida.notes.vault.VaultRepository
 import dev.nestorida.notes.vault.VaultTriggerManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 class MainActivity : FragmentActivity() {
     private lateinit var repository: NotesRepository
@@ -86,12 +90,26 @@ class MainActivity : FragmentActivity() {
                     if (uri == null) return@rememberLauncherForActivityResult
                     scope.launch {
                         runCatching {
-                            val name = resolveFileName(uri) ?: "Imported Note.md"
-                            val rawText = contentResolver.openInputStream(uri)
-                                ?.bufferedReader()
-                                ?.use { it.readText() }
-                                ?: ""
-                            val parsed = parseImportedMarkdown(name, rawText)
+                            val parsed = withContext(Dispatchers.IO) {
+                                val name = resolveFileName(uri) ?: "Imported Note.md"
+                                val maxBytes = 5 * 1024 * 1024
+                                val rawText = contentResolver.openInputStream(uri)?.use { input ->
+                                    val buffer = ByteArray(8192)
+                                    val out = ByteArrayOutputStream()
+                                    var total = 0
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        total += read
+                                        if (total > maxBytes) {
+                                            throw IllegalArgumentException("File is too large to import (max 5 MB)")
+                                        }
+                                        out.write(buffer, 0, read)
+                                    }
+                                    out.toByteArray().toString(Charsets.UTF_8)
+                                } ?: ""
+                                parseImportedMarkdown(name, rawText)
+                            }
                             if (targetVault && isVaultActive) {
                                 val savedId = vaultRepository.saveNote(parsed)
                                 editingVaultNote = vaultRepository.getNoteById(savedId) ?: parsed.copy(id = savedId)
@@ -99,8 +117,8 @@ class MainActivity : FragmentActivity() {
                                 val savedId = repository.saveNote(parsed)
                                 editingNote = repository.getNoteById(savedId) ?: parsed.copy(id = savedId)
                             }
-                        }.onFailure {
-                            snackbarHostState.showSnackbar("Failed to import file")
+                        }.onFailure { err ->
+                            snackbarHostState.showSnackbar(err.message ?: "Failed to import file")
                         }
                     }
                 }
@@ -114,8 +132,10 @@ class MainActivity : FragmentActivity() {
                     if (uri == null || noteToExport == null) return@rememberLauncherForActivityResult
                     scope.launch {
                         runCatching {
-                            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
-                                writer.write(noteToExport.toExportMarkdown())
+                            withContext(Dispatchers.IO) {
+                                contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                                    writer.write(noteToExport.toExportMarkdown())
+                                } ?: error("Could not open output stream")
                             }
                             snackbarHostState.showSnackbar("Exported .md file")
                         }.onFailure {
@@ -130,50 +150,58 @@ class MainActivity : FragmentActivity() {
                         val vaultFolders = remember(vaultNotes) {
                             vaultNotes.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
                         }
-                        NoteEditorScreen(
-                            initialNote = activeVaultNote,
-                            existingFolders = vaultFolders,
-                            onSaveNote = { updated, exitAfter ->
-                                scope.launch {
-                                    val savedId = vaultRepository.saveNote(updated)
-                                    if (exitAfter) {
-                                        editingVaultNote = null
-                                    } else if (editingVaultNote?.id == 0L) {
-                                        editingVaultNote = updated.copy(id = savedId)
-                                    }
-                                }
-                            },
-                            onDeleteNote = { toDelete ->
-                                editingVaultNote = null
-                                if (toDelete.id > 0L) {
+                        key(activeVaultNote.id) {
+                            NoteEditorScreen(
+                                initialNote = activeVaultNote,
+                                existingFolders = vaultFolders,
+                                onSaveNote = { updated, exitAfter ->
                                     scope.launch {
-                                        vaultRepository.deleteNote(toDelete.id)
-                                        val result = snackbarHostState.showSnackbar(
-                                            message = "Note deleted",
-                                            actionLabel = "Undo",
-                                            duration = SnackbarDuration.Short
-                                        )
-                                        if (result == SnackbarResult.ActionPerformed) {
-                                            vaultRepository.restoreNote(toDelete)
+                                        val savedId = vaultRepository.saveNote(updated)
+                                        if (exitAfter) {
+                                            editingVaultNote = null
+                                        } else if (editingVaultNote?.id == 0L) {
+                                            editingVaultNote = updated.copy(id = savedId)
                                         }
                                     }
-                                }
-                            },
-                            onShareNote = {
-                                suppressNextAutoLock = true
-                                shareNote(it)
-                            },
-                            onExportMarkdown = { noteToExport ->
-                                suppressNextAutoLock = true
-                                pendingExportNote = noteToExport
-                                val safeName = noteToExport.title
-                                    .trim()
-                                    .replace(Regex("""[^a-zA-Z0-9._ -]"""), "_")
-                                    .ifBlank { "note" }
-                                exportLauncher.launch("$safeName.md")
-                            },
-                            onNavigateBack = { editingVaultNote = null }
-                        )
+                                },
+                                onDeleteNote = { toDelete ->
+                                    editingVaultNote = null
+                                    if (toDelete.id > 0L) {
+                                        scope.launch {
+                                            vaultRepository.deleteNote(toDelete.id)
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "Note deleted",
+                                                actionLabel = "Undo",
+                                                duration = SnackbarDuration.Short
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                vaultRepository.restoreNote(toDelete)
+                                            }
+                                        }
+                                    }
+                                },
+                                onShareNote = {
+                                    suppressNextAutoLock = true
+                                    shareNote(it)
+                                },
+                                onExportMarkdown = { noteToExport ->
+                                    suppressNextAutoLock = true
+                                    pendingExportNote = noteToExport
+                                    val safeName = noteToExport.title
+                                        .trim()
+                                        .replace(Regex("""[^a-zA-Z0-9._ -]"""), "_")
+                                        .ifBlank { "note" }
+                                    runCatching {
+                                        exportLauncher.launch("$safeName.md")
+                                    }.onFailure {
+                                        suppressNextAutoLock = false
+                                        pendingExportNote = null
+                                        scope.launch { snackbarHostState.showSnackbar("No file picker available") }
+                                    }
+                                },
+                                onNavigateBack = { editingVaultNote = null }
+                            )
+                        }
                     } else {
                         VaultScreen(
                             vaultNotes = vaultNotes,
@@ -226,7 +254,13 @@ class MainActivity : FragmentActivity() {
                             onImportMarkdown = {
                                 suppressNextAutoLock = true
                                 importIntoVault = true
-                                importLauncher.launch(arrayOf("text/*", "*/*"))
+                                runCatching {
+                                    importLauncher.launch(arrayOf("text/*", "*/*"))
+                                }.onFailure {
+                                    suppressNextAutoLock = false
+                                    importIntoVault = false
+                                    scope.launch { snackbarHostState.showSnackbar("No file picker available") }
+                                }
                             },
                             onChangeTriggerCode = { newCode ->
                                 runCatching {
@@ -248,46 +282,53 @@ class MainActivity : FragmentActivity() {
                         val existingFolders = remember(notes) {
                             notes.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
                         }
-                        NoteEditorScreen(
-                            initialNote = activeNote,
-                            existingFolders = existingFolders,
-                            onSaveNote = { updated, exitAfter ->
-                                scope.launch {
-                                    val savedId = repository.saveNote(updated)
-                                    if (exitAfter) {
-                                        editingNote = null
-                                    } else if (editingNote?.id == 0L) {
-                                        editingNote = updated.copy(id = savedId)
-                                    }
-                                }
-                            },
-                            onDeleteNote = { toDelete ->
-                                editingNote = null
-                                if (toDelete.id > 0L) {
+                        key(activeNote.id) {
+                            NoteEditorScreen(
+                                initialNote = activeNote,
+                                existingFolders = existingFolders,
+                                onSaveNote = { updated, exitAfter ->
                                     scope.launch {
-                                        repository.deleteNote(toDelete.id)
-                                        val result = snackbarHostState.showSnackbar(
-                                            message = "Note deleted",
-                                            actionLabel = "Undo",
-                                            duration = SnackbarDuration.Short
-                                        )
-                                        if (result == SnackbarResult.ActionPerformed) {
-                                            repository.restoreNote(toDelete)
+                                        val savedId = repository.saveNote(updated)
+                                        if (exitAfter) {
+                                            editingNote = null
+                                        } else if (editingNote?.id == 0L) {
+                                            editingNote = updated.copy(id = savedId)
                                         }
                                     }
-                                }
-                            },
-                            onShareNote = { shareNote(it) },
-                            onExportMarkdown = { noteToExport ->
-                                pendingExportNote = noteToExport
-                                val safeName = noteToExport.title
-                                    .trim()
-                                    .replace(Regex("""[^a-zA-Z0-9._ -]"""), "_")
-                                    .ifBlank { "note" }
-                                exportLauncher.launch("$safeName.md")
-                            },
-                            onNavigateBack = { editingNote = null }
-                        )
+                                },
+                                onDeleteNote = { toDelete ->
+                                    editingNote = null
+                                    if (toDelete.id > 0L) {
+                                        scope.launch {
+                                            repository.deleteNote(toDelete.id)
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "Note deleted",
+                                                actionLabel = "Undo",
+                                                duration = SnackbarDuration.Short
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                repository.restoreNote(toDelete)
+                                            }
+                                        }
+                                    }
+                                },
+                                onShareNote = { shareNote(it) },
+                                onExportMarkdown = { noteToExport ->
+                                    pendingExportNote = noteToExport
+                                    val safeName = noteToExport.title
+                                        .trim()
+                                        .replace(Regex("""[^a-zA-Z0-9._ -]"""), "_")
+                                        .ifBlank { "note" }
+                                    runCatching {
+                                        exportLauncher.launch("$safeName.md")
+                                    }.onFailure {
+                                        pendingExportNote = null
+                                        scope.launch { snackbarHostState.showSnackbar("No file picker available") }
+                                    }
+                                },
+                                onNavigateBack = { editingNote = null }
+                            )
+                        }
                     } else {
                         NotesListScreen(
                             notes = notes,
@@ -321,7 +362,11 @@ class MainActivity : FragmentActivity() {
                             },
                             onImportMarkdown = {
                                 importIntoVault = false
-                                importLauncher.launch(arrayOf("text/*", "*/*"))
+                                runCatching {
+                                    importLauncher.launch(arrayOf("text/*", "*/*"))
+                                }.onFailure {
+                                    scope.launch { snackbarHostState.showSnackbar("No file picker available") }
+                                }
                             },
                             onSearchSubmit = { query ->
                                 when (vaultTriggerManager.checkTrigger(query)) {
@@ -423,10 +468,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun resolveFileName(uri: Uri): String? {
-        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) {
-                return cursor.getString(idx)
+        runCatching {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) {
+                    return cursor.getString(idx)
+                }
             }
         }
         return uri.lastPathSegment
