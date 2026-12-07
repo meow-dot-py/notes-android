@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0">
+  <link rel="stylesheet" href="katex.min.css">
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #0F1115;
+      color: #ECEEF2;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 16px;
+      line-height: 1.65;
+      word-wrap: break-word;
+      overflow-wrap: anywhere;
+    }
+    #content {
+      padding: 16px 18px 48px 18px;
+      max-width: 100%;
+    }
+    h1, h2, h3, h4, h5, h6 {
+      color: #F8FAFC;
+      margin-top: 1.25em;
+      margin-bottom: 0.5em;
+      line-height: 1.3;
+      font-weight: 600;
+    }
+    h1:first-child, h2:first-child, h3:first-child, p:first-child {
+      margin-top: 0;
+    }
+    h1 { font-size: 1.65rem; border-bottom: 1px solid #262B36; padding-bottom: 0.3em; }
+    h2 { font-size: 1.35rem; border-bottom: 1px solid #1E232D; padding-bottom: 0.25em; }
+    h3 { font-size: 1.15rem; }
+    p { margin: 0.7em 0; }
+    a { color: #8EA4FF; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: ui-monospace, "Cascadia Mono", "Roboto Mono", monospace;
+      font-size: 0.88em;
+      background-color: #1A1E27;
+      color: #D2DCFF;
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    pre {
+      background-color: #161A22;
+      border: 1px solid #262C38;
+      border-radius: 10px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      margin: 0.9em 0;
+    }
+    pre code {
+      background: transparent;
+      padding: 0;
+      color: #E2E8F0;
+      font-size: 0.86em;
+      line-height: 1.5;
+    }
+    blockquote {
+      margin: 0.9em 0;
+      padding: 4px 14px;
+      border-left: 3px solid #8EA4FF;
+      background-color: #151922;
+      color: #B9C2D3;
+      border-radius: 0 8px 8px 0;
+    }
+    ul, ol {
+      padding-left: 1.4em;
+      margin: 0.6em 0;
+    }
+    li {
+      margin: 0.28em 0;
+    }
+    input[type="checkbox"] {
+      accent-color: #8EA4FF;
+      width: 16px;
+      height: 16px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    hr {
+      border: none;
+      border-top: 1px solid #262C38;
+      margin: 1.4em 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1em 0;
+      display: block;
+      overflow-x: auto;
+    }
+    th, td {
+      border: 1px solid #2A303D;
+      padding: 8px 10px;
+      text-align: left;
+    }
+    th {
+      background-color: #181D27;
+      font-weight: 600;
+    }
+    .katex-display {
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 8px 2px;
+      margin: 0.8em 0;
+    }
+    .katex {
+      font-size: 1.06em;
+      color: #F3F5F9;
+    }
+    .empty-hint {
+      color: #7D8596;
+      font-style: italic;
+    }
+  </style>
+</head>
+<body>
+  <div id="content"></div>
+  <script src="marked.min.js"></script>
+  <script src="katex.min.js"></script>
+  <script>
+    (function() {
+      if (window.marked) {
+        marked.setOptions({
+          gfm: true,
+          breaks: true
+        });
+      }
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      window.renderMarkdown = function(rawMarkdown) {
+        var container = document.getElementById("content");
+        if (!rawMarkdown || !rawMarkdown.trim()) {
+          container.innerHTML = '<p class="empty-hint">Nothing to preview yet.</p>';
+          return;
+        }
+
+        var text = rawMarkdown;
+        var codeBlocks = [];
+        var mathBlocks = [];
+
+        // 1. Protect fenced code blocks ```...```
+        text = text.replace(/```([\s\S]*?)```/g, function(match) {
+          var idx = codeBlocks.length;
+          codeBlocks.push(match);
+          return "@@CODEBLOCK_" + idx + "@@";
+        });
+
+        // 2. Protect inline code `...`
+        text = text.replace(/`([^`\n]+)`/g, function(match) {
+          var idx = codeBlocks.length;
+          codeBlocks.push(match);
+          return "@@CODEBLOCK_" + idx + "@@";
+        });
+
+        // 3. Protect escaped \$ so it stays literal
+        text = text.replace(/\\\$/g, "@@ESCAPED_DOLLAR@@");
+
+        // 4. Protect display math $$...$$ and \[...\]
+        text = text.replace(/\$\$([\s\S]+?)\$\$/g, function(_, expr) {
+          var idx = mathBlocks.length;
+          mathBlocks.push({ expr: expr.trim(), display: true });
+          return "\n@@MATHBLOCK_" + idx + "@@\n";
+        });
+
+        text = text.replace(/\\\[([\s\S]+?)\\\]/g, function(_, expr) {
+          var idx = mathBlocks.length;
+          mathBlocks.push({ expr: expr.trim(), display: true });
+          return "\n@@MATHBLOCK_" + idx + "@@\n";
+        });
+
+        // 5. Protect inline math \(...\) and $...$
+        text = text.replace(/\\\((.+?)\\\)/g, function(_, expr) {
+          var idx = mathBlocks.length;
+          mathBlocks.push({ expr: expr.trim(), display: false });
+          return "@@MATHBLOCK_" + idx + "@@";
+        });
+
+        text = text.replace(/\$([^\s$\n](?:[^$\n]*?[^\s$\n])?)\$/g, function(_, expr) {
+          var idx = mathBlocks.length;
+          mathBlocks.push({ expr: expr.trim(), display: false });
+          return "@@MATHBLOCK_" + idx + "@@";
+        });
+
+        // Restore literal $
+        text = text.replace(/@@ESCAPED_DOLLAR@@/g, "$");
+
+        // Restore code placeholders before marked runs so marked renders code blocks properly
+        text = text.replace(/@@CODEBLOCK_(\d+)@@/g, function(_, i) {
+          return codeBlocks[Number(i)];
+        });
+
+        var html = window.marked ? marked.parse(text) : "<pre>" + escapeHtml(text) + "</pre>";
+
+        // Render protected math expressions via KaTeX
+        html = html.replace(/@@MATHBLOCK_(\d+)@@/g, function(_, i) {
+          var item = mathBlocks[Number(i)];
+          if (!item) return "";
+          if (!window.katex) {
+            return "<code>" + escapeHtml(item.expr) + "</code>";
+          }
+          try {
+            return katex.renderToString(item.expr, {
+              displayMode: item.display,
+              throwOnError: false,
+              strict: false
+            });
+          } catch (e) {
+            return "<code>" + escapeHtml(item.expr) + "</code>";
+          }
+        });
+
+        container.innerHTML = html;
+      };
+    })();
+  </script>
+</body>
+</html>
