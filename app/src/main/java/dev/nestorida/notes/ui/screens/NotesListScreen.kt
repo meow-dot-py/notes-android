@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
@@ -64,7 +66,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,12 +96,14 @@ fun NotesListScreen(
     onTogglePin: (Note) -> Unit,
     onShareNote: (Note) -> Unit,
     onDeleteNote: (Note) -> Unit,
-    onImportMarkdown: () -> Unit
+    onImportMarkdown: () -> Unit,
+    onSearchSubmit: (String) -> Boolean = { false }
 ) {
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
     var selectedTag by remember { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
 
     val folders = remember(notes) {
         notes.map { it.folder.trim() }
@@ -204,6 +210,18 @@ fun NotesListScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Search title, text, tags, folder...") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            if (onSearchSubmit(searchQuery)) {
+                                searchQuery = ""
+                                searchVisible = false
+                                focusManager.clearFocus()
+                            } else {
+                                focusManager.clearFocus()
+                            }
+                        }
+                    ),
                     leadingIcon = {
                         Icon(Icons.Default.Search, contentDescription = null, tint = AppOnSurfaceMuted)
                     },
